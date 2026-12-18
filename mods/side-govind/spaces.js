@@ -8,6 +8,16 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
 import { perSpace, mem, LISTENERS, listeners } from "./stats.js";
+import { mark } from "./agents.js";
+
+// Worktree sections in the space tree, most urgent first (agent status → section).
+const SECTIONS = [
+  { id: "blocked", label: "Needs input", tone: "blocked" },
+  { id: "working", label: "In progress", tone: "working" },
+  { id: "done", label: "Done", tone: "done" },
+  { id: "idle", label: "Idle", tone: "dim" },
+];
+const SECTION_OF = { blocked: "blocked", working: "working", done: "done" };
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -138,6 +148,8 @@ export class SpaceList {
       for (const state of Object.values(this.reconnecting)) state.busy = false;
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    // Folded worktree sections, by "<repo>-<section>".
+    try { this.foldedSections = new Set(JSON.parse(localStorage.getItem("sections.folded") ?? "[]")); } catch { this.foldedSections = new Set(); }
     if (checking()) return;
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
@@ -471,11 +483,48 @@ export class SpaceList {
     return out.filter(r => this.shown.has(r.w.id));
   }
 
+  // Each repo's worktrees under a header per agent state, most urgent first. Display only: the
+  // space order (and so space.move) is untouched, and the folded rail keeps the plain list.
+  sectioned(rows, collapsed) {
+    if (collapsed) return rows;
+    const out = [];
+    for (let i = 0; i < rows.length;) {
+      if (!rows[i].tree) { out.push(rows[i++]); continue; }
+      const run = [];
+      while (i < rows.length && rows[i].tree && rows[i].g?.repo === (run[0] ?? rows[i]).g?.repo) run.push(rows[i++]);
+      for (const s of SECTIONS) {
+        const mine = run.filter(r => (SECTION_OF[r.w.status] ?? "idle") === s.id);
+        if (!mine.length) continue;
+        const key = `${run[0].g?.repo}-${s.id}`;
+        const folded = this.foldedSections.has(key);
+        out.push({ head: s, n: mine.length, key, folded, w: { machine: run[0].w.machine } });
+        // A folded section still shows the space you are in.
+        out.push(...(folded ? mine.filter(r => r.w.active === true) : mine));
+      }
+    }
+    return out;
+  }
+
+  sectionHead({ head, n, key, folded }, t) {
+    return h_flex().id(`section-${key}`).h(20).flex_none().pl(31).pr(8).gap(6).items_center()
+      .text_size(10.5).text_color(t.dim).rounded(5).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => {
+        folded ? this.foldedSections.delete(key) : this.foldedSections.add(key);
+        this.save("sections.folded", [...this.foldedSections]);
+        cx.notify();
+      })
+      .child(div().size(6).rounded_full().flex_none().bg(t[head.tone] ?? t.dim))
+      .child(div().flex_1().truncate().child(head.label))
+      .child(div().flex_none().child(`${n}`))
+      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(10).flex_none());
+  }
+
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed, sp, ms, colors) {
-    const rows = this.ordered(sp, ms);
+    const rows = this.sectioned(this.ordered(sp, ms), collapsed);
     const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
     const draw = r => {
+      if (r.head) return this.sectionHead(r, t);
       const fill = markFill(t, colors[r.w.id]);
       return collapsed ? this.compact(r, t, fill) : this.row(r, t, fill, fromIndex, sp);
     };
@@ -492,7 +541,7 @@ export class SpaceList {
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
+      this.activeAt = rows.findIndex(r => r.w.active === true);
       return rows.map(draw);
     }
     const machineNames = [null, ...remote];
@@ -551,7 +600,7 @@ export class SpaceList {
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
       const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
+      const first = folded ? -1 : mine.findIndex(r => r.w.active === true);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
@@ -648,6 +697,8 @@ export class SpaceList {
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          // The most urgent agent in the space (the layout has no separate agents list).
+          .child(mark(t, w.status, true))
           .when(Boolean(usage), el => el.child(usage))
           .when(Boolean(g?.linked && g.top && !w.machine), el => el.child(this.portsButton(w, g, t)))
           .when(Boolean(g?.linked), el => el.child(this.removeButton(w, t))),

@@ -89,10 +89,10 @@ If you change a mod name, change it in three places: the folder, the `mod` value
 +--------------------+-------------------------------+---------------+
 | spaces             |                               |               |
 | (side-govind)      |  panes of the active tab      |  side panel   |
-+--------------------+  (headers: sheet-pane)        |  (one of 4)   |
-| agents             |                               |               |
-| (mark-agents-      |                               |               |
-|  unread)           |                               |               |
+|                    |  (headers: sheet-pane)        |  (one of 4)   |
+|                    |                               |               |
+|                    |                               |               |
+|                    |                               |               |
 +--------------------+                               |               |
 | system rows        |                               |               |
 | (side-govind)      |                               |               |
@@ -105,8 +105,7 @@ If you change a mod name, change it in three places: the folder, the `mod` value
 | --- | --- | --- |
 | Sidebar | 268 px, limits 44 to 480 | |
 | Sidebar top | 46 px | `sheet-side`, part `top` (shipped) |
-| Spaces | half of the free height, minimum 90 px | `side-govind`, part `spaces` |
-| Agents | half of the free height, minimum 90 px | `mark-agents-unread` |
+| Spaces | the free height, minimum 90 px | `side-govind`, part `spaces` |
 | System rows | 88 px | `side-govind`, part `system` |
 | Sidebar foot | 32 px | `sheet-side`, part `foot` (shipped) |
 | Tab row | 46 px | `tabs-names`, then 76 px for `back-and-forward` |
@@ -227,6 +226,8 @@ A clone of the shipped `sheet-side` (0.1.21). Herdr replaces shipped mods at eac
 
 Part `spaces`:
 
+- The layout has no separate agents list. Each space row shows the status of its most urgent agent: a spinner (working), `!` (needs input), a dot (done), or a ring (idle).
+- The worktrees of a repo show under a header for each agent state, most urgent first: Needs input, In progress, Done, Idle. A click on a header folds it. A folded header still shows the space that you are in. The folded rail keeps the plain list.
 - Each space shows the CPU and the memory (RSS) of its programs, added over the process trees of the terminals of the space (`stats.js`, one `ps` each 5 seconds while Herdr is the front app). A CPU of 100 % or more has the warning color.
 - The sidebar shows no figures when it is narrower than 210 px.
 - A worktree row has a plug when a program whose folder is in the worktree listens on a TCP port (`lsof`, with the same 5-second read). Ports from 49152 do not count: Claude Code listens on one of them. A plug with a number shows how many programs listen.
@@ -305,6 +306,7 @@ A clone of the shipped `sheet-tabs`. The comments that start with `names:` mark 
 A clone of the shipped `agents` (0.1.16). It adds the command Mark Agent Unread / Read.
 An idle agent that you mark as unread shows as done until you open it again.
 The menu of an agent in a linked worktree has Remove worktree. It opens the dialog of `worktree-govind`.
+`main-govind` does not use this mod now: `side-govind` shows the agent status on the space rows. Add the `agents` block to the `sidebar-lists` column to get the list again.
 
 #### `worktree-done`
 
