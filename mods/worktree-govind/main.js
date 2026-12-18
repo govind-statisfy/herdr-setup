@@ -3,7 +3,7 @@
 // New takes a name, a prompt, or both. A prompt starts Claude in the new space with it,
 // and names the branch when no name is given.
 
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Scrollbar } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, pickFiles } from "herdr";
 
@@ -165,6 +165,32 @@ const SAVE_CLIPBOARD_IMAGE = [
   "end run",
 ].flatMap((line) => ["-e", line]);
 
+// $1 main checkout, $2 worktree, $3 branch, $4 force, $5 result file base, $6 worktree as shown.
+const REMOVE_IN_BACKGROUND = [
+  'mkdir -p "$(dirname "$5")" || exit 1',
+  "(",
+  "  main=$1 top=$2 branch=$3 out=$5 where=$6",
+  '  if git -C "$main" worktree remove ${4:+--force} "$top" 2>"$out.err"; then',
+  '    if [ -z "$branch" ] || git -C "$main" branch -D "$branch" 2>"$out.err"; then',
+  "      printf 'success\\nWorktree removed\\n%s\\n' \"${branch:+$branch · }$where\"",
+  "    else",
+  "      printf 'warning\\nWorktree removed, branch %s kept\\n' \"$branch\"; cat \"$out.err\"",
+  "    fi",
+  "  else",
+  "    printf 'error\\nCould not remove %s\\n' \"$where\"; cat \"$out.err\"",
+  '  fi > "$out.tmp"',
+  '  mv "$out.tmp" "$out.done"; rm -f "$out.err"',
+  '  PATH="$HOME/.local/bin:$PATH" herdr-app do mod.open --name worktree-done',
+  ") >/dev/null 2>&1 </dev/null &",
+].join("\n");
+
+const ICON = {
+  branch: "mods/workspace-chrome/git-branch.svg",
+  folder: "mods/workspace-chrome/folder.svg",
+  trash: "mods/worktree-govind/trash.svg",
+  alert: "mods/worktree-govind/alert.svg",
+};
+
 export default class Worktree extends View {
   init(_props, cx) {
     this.on = this.space()?.machine;
@@ -175,10 +201,11 @@ export default class Worktree extends View {
     this.at = 0;
     this.removing = props()?.action === "remove";
     this.files = [];
+    this.diffs = new Map(); // remove: path -> diff lines, read on first open
     this.stage = "";
-    this.input = InputState.new({ value: this.text, placeholder: this.opening ? "filter worktrees" : "Branch name (optional with a prompt)" });
+    this.input = InputState.new({ value: this.text, placeholder: this.opening ? "filter worktrees" : "feat/my-change" });
     if (!this.opening && !this.removing) {
-      this.prompt = TextareaState.new({ placeholder: "Prompt for Claude (optional). Paste or drop images and files.", rows: 5 });
+      this.prompt = TextareaState.new({ placeholder: "Describe the task. Claude starts on it in the new space.", rows: 5 });
       this.promptFocused = false;
       this.prompt.on("change", (_e, cx) => { this.error = ""; cx.notify(); });
       this.prompt.on("submit", (e, cx) => { if (e?.secondary) this.go(cx); });
@@ -212,9 +239,14 @@ export default class Worktree extends View {
         this.folder = props()?.folder || place(this.space()) || this.userHome;
         // The repo is set last: Enter does nothing until the warnings it consents to are known.
         const repo = await repoOf(this.folder, this.on);
+        // New: the branch a new one starts from. Remove: the branch that goes with the worktree.
+        if (repo && !this.opening) this.branch = (await git(repo.top, ["branch", "--show-current"], this.on)).out;
         if (repo && props().action === "remove") {
-          this.dirty = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on)).out !== "";
+          this.changes = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all"], this.on)).out.split("\n").filter(Boolean);
+          this.dirty = this.changes.length > 0;
           this.unpushed = (await submodules(repo.top, this.on)).unpushed;
+          // Warn when the branch holds commits no remote has.
+          this.branchUnpushed = Boolean(this.branch && (await git(repo.top, ["rev-list", "-n1", this.branch, "--not", "--remotes"], this.on)).out);
         }
         if (repo && this.opening) this.list = await checkouts(repo, this.on);
         this.repo = repo;
@@ -356,6 +388,8 @@ export default class Worktree extends View {
     const lock = checkout?.find((field) => field === "locked" || field.startsWith("locked "));
     if (lock) return lock === "locked" ? "This worktree is locked." : `This worktree is locked: ${lock.slice(7)}`;
 
+    this.stage = "closing the space…";
+    cx.notify();
     if (s?.id) {
       const tabs = new Set(s.tabs.map((tab) => tab.id));
       this.closingTerminals = new Set(panes().filter((p) => p.terminal && tabs.has(p.tab)).map((p) => p.terminal));
@@ -368,9 +402,21 @@ export default class Worktree extends View {
       await cx.sleep(50);
     }
     const force = this.dirty || mods.length > 0;
+    if (!this.on) return this.removeInBackground(force);
     const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
     if (!r.ok) return r.err || "git worktree remove failed.";
+    if (this.branch) {
+      const d = await git(this.repo.main, ["branch", "-D", this.branch], this.on);
+      if (!d.ok) return `Worktree removed, but branch ${this.branch} stays: ${d.err || "git branch -D failed."}`;
+    }
     return "";
+  }
+
+  // A closed dialog stops its own code, so a detached shell does the slow delete and opens worktree-done to toast.
+  async removeInBackground(force) {
+    const out = `${home()}/.herdr/worktree-done/${Date.now().toString(36)}`;
+    const r = await exec("sh", ["-c", REMOVE_IN_BACKGROUND, "sh", this.repo.main, this.repo.top, this.branch ?? "", force ? "1" : "", out, tilde(this.repo.top, this.userHome)]);
+    return r.code === 0 ? "" : (r.stderr || "Could not start the removal.").trim();
   }
 
   key(e, cx) {
@@ -392,22 +438,61 @@ export default class Worktree extends View {
 
   button(t, id, label, action, kind = "plain", disabled = false) {
     const tone = disabled ? "off" : kind;
-    return div().id(id).flex_none().h(30).px(14).flex().items_center().rounded(7).border(1).text_size(12.5)
-      .border_color(tone === "danger" ? t.blocked : tone === "primary" ? t.accent : t.border)
-      .bg(tone === "primary" ? t.accent : t.raised)
+    const bg = { primary: t.accent, danger: t.blocked + "1f", plain: t.raised, off: t.raised }[tone];
+    return div().id(id).flex_none().h(32).px(16).flex().items_center().rounded(8).border_1().text_size(12.5).font_medium()
+      .border_color(tone === "danger" ? t.blocked + "66" : tone === "primary" ? t.accent : t.border)
+      .bg(bg)
       .text_color(tone === "primary" ? t.accent_foreground : tone === "danger" ? t.blocked : tone === "off" ? t.dim : t.foreground)
-      .when(!disabled, (el) => el.cursor_pointer().when(tone !== "primary", (el) => el.hover((s) => s.bg(t.hover))))
+      .when(!disabled, (el) => el.cursor_pointer().hover((s) => (tone === "primary" ? s.opacity(0.9) : s.bg(tone === "danger" ? t.blocked + "33" : t.hover))))
       .on_click((e, cx) => { if (!disabled) action(e, cx); })
       .child(label);
   }
 
   chips(t) {
-    const chip = (file, i) => h_flex().id(`file-${i}`).flex_none().h(22).pl(8).pr(4).gap(4).items_center().rounded(6).bg(t.raised).text_size(11.5).text_color(t.muted)
+    const chip = (file, i) => h_flex().id(`file-${i}`).flex_none().h(24).pl(8).pr(4).gap(6).items_center().rounded(6).border_1().border_color(t.border).bg(t.raised).text_size(11.5).text_color(t.muted)
       .tooltip(file)
       .child(div().max_w(170).truncate().child(file.split("/").at(-1)))
       .child(div().id(`file-x-${i}`).w(16).h(16).flex().items_center().justify_center().rounded(8).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { this.files.splice(i, 1); cx.notify(); }).child("×"));
     return h_flex().flex_wrap().gap(6).children(this.files.map(chip));
+  }
+
+  header(t, icon, color, title, subtitle) {
+    return h_flex().flex_none().gap(12).items_center()
+      .child(div().flex_none().size(38).rounded(10).bg(color + "1f").text_color(color).flex().items_center().justify_center().child(svg(icon).size(18)))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().truncate().text_size(15).font_semibold().text_color(t.foreground).child(title))
+        .when(Boolean(subtitle), (el) => el.child(div().truncate().text_size(12).text_color(t.muted).child(subtitle))));
+  }
+
+  // A tinted box with an icon: warnings, errors and "can't do that here".
+  callout(t, lines, color = t.blocked) {
+    return h_flex().flex_none().items_start().gap(10).px(12).py(10).rounded(8).border_1().border_color(color + "55").bg(color + "14")
+      .child(svg(ICON.alert).flex_none().size(14).mt(1).text_color(color))
+      .child(v_flex().flex_1().min_w(0).gap(4).text_size(12).text_color(t.foreground).children(lines.map((line) => div().child(line))));
+  }
+
+  label(t, text, hint) {
+    return h_flex().flex_none().gap(6).items_center().text_size(11.5)
+      .child(div().font_medium().text_color(t.muted).child(text))
+      .when(Boolean(hint), (el) => el.child(div().text_color(t.dim).child(hint)));
+  }
+
+  // Footer hints as key caps: [["⌘↵", "create"], ["esc", "cancel"]].
+  hints(t, pairs) {
+    const cap = (k) => div().flex_none().h(18).px(5).flex().items_center().rounded(4).border_1().border_color(t.border).bg(t.raised).text_size(10.5).text_color(t.muted).child(k);
+    return h_flex().flex_1().min_w(0).gap(10).items_center().text_size(11).text_color(t.dim)
+      .children(pairs.map(([k, what]) => h_flex().flex_none().gap(5).items_center().child(cap(k)).child(what)));
+  }
+
+  footer(t, left, buttons) {
+    return h_flex().flex_none().gap(8).items_center().px(20).py(12).border_t_1().border_color(t.border).child(left).children(buttons);
+  }
+
+  spinner(t, text) {
+    return h_flex().flex_1().min_w(0).gap(8).items_center().text_size(11.5).text_color(t.muted)
+      .child(div().flex_none().text_color(t.accent).frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90))
+      .child(div().truncate().child(text));
   }
 
   renderOpen(t) {
@@ -481,58 +566,130 @@ export default class Worktree extends View {
     const t = theme();
     if (this.opening) return this.renderOpen(t);
     const remove = this.removing;
-    const s = this.space();
     const r = this.repo;
-    const title = remove ? `Remove worktree ${s?.name || r?.top?.split("/").at(-1) || ""}?`.replace(" ?", "?") : `New worktree${r ? ` of ${r.name}` : ""}`;
-    const detail =
-      r === undefined
-        ? "…"
-        : r === null
-          ? `${this.folder ? tilde(this.folder, this.userHome) : "This folder"} is not in a git repository.`
-          : remove
-            ? !r.linked
-              ? "This is the repository's main checkout, not a worktree."
-              : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
-            : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
     const blocked = !r || (remove && !r.linked);
-    const field = (el, focused) => el.px(10).rounded(6).border(1).border_color(focused ? t.accent : t.input).bg(t.background).text_color(t.foreground);
-    const local = !this.on;
+    // Why there is nothing to do: still reading, not git, or the main checkout.
+    const reason = r === null
+      ? `${this.folder ? tilde(this.folder, this.userHome) : "This folder"} is not in a git repository.`
+      : remove && r && !r.linked ? "This is the repository's main checkout, not a worktree." : "";
+    const body = v_flex().id("wt-body").flex_1().min_h(0).overflow_y_scroll().px(20).pt(18).pb(14).gap(14)
+      .child(remove ? this.removeHeader(t) : this.newHeader(t))
+      .when(r === undefined && !this.error, (el) => el.child(this.spinner(t, "Reading the repository…")))
+      .when(Boolean(reason) && !this.error, (el) => el.child(this.callout(t, [reason], t.dim)))
+      .when(!blocked, (el) => (remove ? this.removeBody(t, el) : this.newBody(t, el)))
+      .when(Boolean(this.error), (el) => el.child(this.callout(t, [this.error])));
+    const left = this.busy ? this.spinner(t, this.stage || "working…")
+      : blocked ? div().flex_1()
+      : remove ? this.hints(t, [["↵", "remove in the background"]])
+      : this.hints(t, [["⌘↵", "create"], ["⇥", "next field"], ["esc", "cancel"]]);
     return v_flex()
       .id("worktree")
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
-      .when(!remove && !blocked && local, (el) => el.on_drop((e, cx) => { this.add(e.paths); cx.notify(); }))
+      .when(!remove && !blocked && !this.on, (el) => el.on_drop((e, cx) => { this.add(e.paths); cx.notify(); }))
       .size_full()
-      .p(16)
-      .gap(10)
       .bg(t.popover)
       .text_size(13)
-      .child(div().font_semibold().text_color(t.foreground).child(title))
-      .when(r !== null || !this.error, (el) => el.child(div().text_color(t.muted).child(detail)))
-      .when(remove && this.dirty, (el) => el.child(div().text_color(t.blocked).child("It has uncommitted changes: they will be lost.")))
-      .when(remove && this.unpushed.length > 0, (el) => el.child(div().text_color(t.blocked).child(`Submodule ${this.unpushed.join(", ")} has commits that aren't pushed anywhere: they will be lost.`)))
-      .when(!remove && !blocked, (el) =>
-        el
-          .child(field(Input.new(this.input), this.inputFocused).h(32).items_center())
-          .child(field(Textarea.new(this.prompt), this.promptFocused).py(8).h(120))
-          .when(this.files.length > 0, (el) => el.child(this.chips(t))),
-      )
-      .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
-      .child(div().flex_1())
-      .child(
-        h_flex()
-          .gap(8)
-          .items_center()
-          .when(!remove && !blocked && local, (el) => el.child(this.button(t, "wt-attach", "Attach files", (_e, cx) => this.attach(cx), "plain", this.busy)))
-          .child(
-            h_flex().flex_1().min_w(0).gap(6).text_size(11).text_color(t.dim)
-              .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)).child(div().truncate().child(this.stage || "working…")))
-              .when(!this.busy && !remove && !blocked, (el) => el.child(div().truncate().child("↵ new line · ⌘↵ create · ⇥ next field · esc cancel"))),
-          )
-          .child(this.button(t, "wt-cancel", blocked ? "Close" : "Cancel", () => this.close()))
-          .when(!blocked, (el) => el.child(remove
-            ? this.button(t, "wt-go", "Remove", (_e, cx) => this.go(cx), "danger", this.busy)
-            : this.button(t, "wt-go", "Create", (_e, cx) => this.go(cx), "primary", this.busy || !this.ready()))),
-      );
+      .child(body)
+      .child(this.footer(t, left, [
+        ...(!remove && !blocked && !this.on ? [this.button(t, "wt-attach", "Attach", (_e, cx) => this.attach(cx), "plain", this.busy)] : []),
+        this.button(t, "wt-cancel", blocked ? "Close" : "Cancel", () => this.close()),
+        ...(blocked ? [] : [remove
+          ? this.button(t, "wt-go", "Remove", (_e, cx) => this.go(cx), "danger", this.busy)
+          : this.button(t, "wt-go", "Create", (_e, cx) => this.go(cx), "primary", this.busy || !this.ready())]),
+      ]));
+  }
+
+  newHeader(t) {
+    const r = this.repo;
+    const from = r ? (this.branch ? `from ${this.branch}` : "from detached HEAD") : "";
+    return this.header(t, ICON.branch, t.accent, "New worktree", r ? `${r.name} · ${from}` : "");
+  }
+
+  newBody(t, el) {
+    const field = (input, focused) => input.px(12).rounded(8).border_1().border_color(focused ? t.accent : t.input).bg(t.background).text_color(t.foreground);
+    const name = this.text.trim();
+    const where = name ? `${tilde(this.root, this.userHome)}/${this.repo.name}/${slug(name)}` : "Claude names the branch from the prompt";
+    return el
+      .child(v_flex().flex_none().gap(6)
+        .child(this.label(t, "Branch", "new, or one that exists"))
+        .child(field(Input.new(this.input), this.inputFocused).h(36).items_center()))
+      .child(v_flex().flex_1().min_h(96).gap(6)
+        .child(this.label(t, "Prompt", "optional · paste or drop images"))
+        .child(field(Textarea.new(this.prompt), this.promptFocused).flex_1().min_h(72).py(8)))
+      .when(this.files.length > 0, (el) => el.child(this.chips(t)))
+      .child(h_flex().flex_none().gap(6).items_center().text_size(11.5).text_color(t.dim)
+        .child(svg(ICON.folder).flex_none().size(12))
+        .child(div().truncate().child(where)));
+  }
+
+  removeHeader(t) {
+    const r = this.repo;
+    return this.header(t, ICON.trash, t.blocked, "Remove worktree?", this.space()?.name || r?.top?.split("/").at(-1) || "");
+  }
+
+  // "Uncommitted changes will be lost · 3 files ▸": click to list them (git status letters).
+  changedFiles(t) {
+    const files = this.changes ?? [];
+    const tone = (xy) => (xy === "??" || xy.includes("A") ? t.done : xy.includes("D") ? t.blocked : t.working);
+    const file = (line, i) => {
+      const path = line.slice(3), open = this.openFile === path;
+      return v_flex().gap(4)
+        .child(h_flex().id(`wt-file-${i}`).gap(8).items_center().min_w(0).text_size(11.5).rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => this.toggleDiff(line, cx))
+          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).flex_none().size(10).text_color(t.dim))
+          .child(div().flex_none().w(18).font_semibold().text_color(tone(line.slice(0, 2))).child(line.slice(0, 2) === "??" ? "U" : line.slice(0, 2).trim()))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).tooltip(path).child(path)))
+        .when(open, (el) => el.child(this.diffView(t, this.diffs.get(path))));
+    };
+    return v_flex().gap(6)
+      .child(h_flex().id("wt-changes").gap(6).items_center().cursor_pointer().on_click((_e, cx) => { this.showChanges = !this.showChanges; cx.notify(); })
+        .child(div().flex_1().child("Uncommitted changes will be lost."))
+        .when(files.length > 0, (el) => el
+          .child(div().flex_none().text_size(11.5).text_color(t.muted).child(`${files.length} file${files.length === 1 ? "" : "s"}`))
+          .child(svg(`mods/workspace-chrome/chevron-${this.showChanges ? "down" : "right"}.svg`).flex_none().size(12).text_color(t.muted))))
+      .when(Boolean(this.showChanges), (el) => el.child(v_flex().gap(3).pl(2).children(files.slice(0, 50).map(file))
+        .when(files.length > 50, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(`and ${files.length - 50} more`)))));
+  }
+
+  // One file's diff against HEAD; an untracked file shows whole, as added.
+  toggleDiff(line, cx) {
+    const path = line.slice(3);
+    this.openFile = this.openFile === path ? null : path;
+    cx.notify();
+    if (!this.openFile || this.diffs.has(path)) return;
+    cx.spawn(async (cx) => {
+      const args = line.startsWith("??") ? ["diff", "--no-color", "--no-index", "--", "/dev/null", path] : ["diff", "--no-color", "HEAD", "--", path];
+      const r = await git(this.repo.top, args, this.on);
+      const lines = r.out.split("\n");
+      const hunk = lines.findIndex((l) => l.startsWith("@@"));
+      this.diffs.set(path, hunk < 0 ? [r.out ? "Binary or empty file." : r.err || "No changes."] : lines.slice(hunk));
+      cx.notify();
+    });
+  }
+
+  diffView(t, lines) {
+    if (!lines) return this.spinner(t, "Reading the diff…");
+    const color = (l) => (l.startsWith("@@") ? t.accent : l[0] === "+" ? t.ansi2 : l[0] === "-" ? t.ansi1 : t.muted);
+    return v_flex().id("wt-diff").max_h(220).overflow_y_scroll().px(8).py(6).rounded(6).bg(t.background).font_family("Menlo").text_size(11)
+      .children(lines.slice(0, 400).map((l) => div().whitespace_nowrap().text_color(color(l)).child(l || " ")))
+      .when(lines.length > 400, (el) => el.child(div().text_color(t.dim).child(`… ${lines.length - 400} more lines`)));
+  }
+
+  removeBody(t, el) {
+    const row = (icon, text, note) => h_flex().gap(8).items_center().min_w(0)
+      .child(svg(icon).flex_none().size(13).text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(text))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(note));
+    const risks = [
+      ...(this.dirty ? [this.changedFiles(t)] : []),
+      ...(this.branchUnpushed ? ["The branch has commits on no remote. They will be lost."] : []),
+      ...(this.unpushed.length ? [`Submodule ${this.unpushed.join(", ")} has unpushed commits. They will be lost.`] : []),
+    ];
+    return el
+      .child(v_flex().flex_none().gap(8).px(12).py(10).rounded(8).border_1().border_color(t.border).bg(t.raised)
+        .child(row(ICON.folder, tilde(this.repo.top, this.userHome), "folder"))
+        .when(Boolean(this.branch), (el) => el.child(row(ICON.branch, this.branch, "local branch"))))
+      .when(risks.length > 0, (el) => el.child(this.callout(t, risks)));
   }
 }
