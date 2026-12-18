@@ -215,6 +215,9 @@ export default class Worktree extends View {
         if (repo && props().action === "remove") {
           this.dirty = (await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on)).out !== "";
           this.unpushed = (await submodules(repo.top, this.on)).unpushed;
+          // The branch goes with the worktree; warn when it holds commits no remote has.
+          this.branch = (await git(repo.top, ["branch", "--show-current"], this.on)).out;
+          this.branchUnpushed = Boolean(this.branch && (await git(repo.top, ["rev-list", "-n1", this.branch, "--not", "--remotes"], this.on)).out);
         }
         if (repo && this.opening) this.list = await checkouts(repo, this.on);
         this.repo = repo;
@@ -370,6 +373,10 @@ export default class Worktree extends View {
     const force = this.dirty || mods.length > 0;
     const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
     if (!r.ok) return r.err || "git worktree remove failed.";
+    if (this.branch) {
+      const d = await git(this.repo.main, ["branch", "-D", this.branch], this.on);
+      if (!d.ok) return `Worktree removed, but branch ${this.branch} stays: ${d.err || "git branch -D failed."}`;
+    }
     return "";
   }
 
@@ -492,7 +499,7 @@ export default class Worktree extends View {
           : remove
             ? !r.linked
               ? "This is the repository's main checkout, not a worktree."
-              : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
+              : `Closes the space and deletes ${tilde(r.top, this.userHome)}${this.branch ? ` and the local branch ${this.branch}` : ""}.`
             : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
     const blocked = !r || (remove && !r.linked);
     const field = (el, focused) => el.px(10).rounded(6).border(1).border_color(focused ? t.accent : t.input).bg(t.background).text_color(t.foreground);
@@ -510,6 +517,7 @@ export default class Worktree extends View {
       .child(div().font_semibold().text_color(t.foreground).child(title))
       .when(r !== null || !this.error, (el) => el.child(div().text_color(t.muted).child(detail)))
       .when(remove && this.dirty, (el) => el.child(div().text_color(t.blocked).child("It has uncommitted changes: they will be lost.")))
+      .when(remove && this.branchUnpushed, (el) => el.child(div().text_color(t.blocked).child(`Branch ${this.branch} has commits that are on no remote: they will be lost.`)))
       .when(remove && this.unpushed.length > 0, (el) => el.child(div().text_color(t.blocked).child(`Submodule ${this.unpushed.join(", ")} has commits that aren't pushed anywhere: they will be lost.`)))
       .when(!remove && !blocked, (el) =>
         el

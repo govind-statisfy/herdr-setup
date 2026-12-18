@@ -176,7 +176,7 @@ export class SpaceList {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "worktree-govind", kind: "dialog", width: 460, height: 280, props: { space: w.id, action: "remove" } });
+        openOverlay({ mod: "worktree-govind", kind: "dialog", width: 460, height: 300, props: { space: w.id, action: "remove" } });
       })
       .child(svg("mods/workspace-chrome/x.svg").size(11));
   }

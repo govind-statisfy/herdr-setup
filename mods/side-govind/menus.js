@@ -118,7 +118,7 @@ export class SidebarMenu {
     const worktree = (label, action) => ({ label, icon: "git-branch", action: () => {
       closeOverlay(props().overlay);
       openOverlay({ mod: "worktree-govind", kind: "dialog",
-        ...(action === "open" ? { width: 560, height: 480 } : action === "new" ? { modal: true, width: 540, height: 440 } : { width: 460, height: 280 }),
+        ...(action === "open" ? { width: 560, height: 480 } : action === "new" ? { modal: true, width: 540, height: 440 } : { width: 460, height: 300 }),
         props: { space: id, action } });
     } });
     return [
