@@ -242,6 +242,14 @@ The mod reads the memory each 30 seconds, and only while Herdr is the front app.
 
 The clone also has a gcloud login button for the `top` part. This layout uses the shipped `sheet-side` for that part, so the button does not show.
 
+### Claude usage
+
+The setup has no mod for the Claude usage limits. The Claude Code status line shows the 5-hour and 7-day limit use.
+The status line is the best place for these figures: it is directly below the Claude prompt box, where you look while you work.
+
+The status line is a Claude Code setting (`statusLine` in `~/.claude/settings.json`), not a part of Herdr.
+This repository does not hold a status line script.
+
 ### Shipped mods with changes
 
 #### `tabs-names`
