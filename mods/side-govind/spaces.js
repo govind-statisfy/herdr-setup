@@ -9,6 +9,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
 import { treeTotals, size } from "./usage.js";
 import { footprints } from "./sample.js";
+import { LISTENERS, listeners } from "./stats.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -55,6 +56,8 @@ const FALLBACK = 60000;
 const AT_ONCE = 6;
 // How often the spaces' memory is read, while Herdr is in front (see sample.js for its cost).
 const USAGE_EVERY = 30000;
+// How often the listening ports are read (one `lsof`), while Herdr is in front.
+const PORTS_EVERY = 5000;
 // Under this sidebar width a row has no room for its memory.
 export const USAGE_MIN_WIDTH = 210;
 // A space holding less than this share (percent) of the machine's memory shows no figure.
@@ -137,6 +140,7 @@ export class SpaceList {
     this.usage = new Map(); // local space -> { mem, count } of its terminals' process trees
     this.ram = 0; // the machine's memory, bytes
     this.pids = {}; // terminal address -> its program's pid
+    this.listeners = []; // local listening ports: [{ pid, name, ports, cwd }]
     this.wide = true; // the sidebar has room for a row's memory
     try {
       this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
@@ -151,6 +155,8 @@ export class SpaceList {
     cx.timer.every(250, cx => { if (window()?.visible) this.checkNew(cx); });
     this.refreshUsage(cx);
     cx.timer.every(USAGE_EVERY, cx => { if (window()?.active) this.refreshUsage(cx); });
+    this.refreshPorts(cx);
+    cx.timer.every(PORTS_EVERY, cx => { if (window()?.active) this.refreshPorts(cx); });
   }
 
   // Each local space's terminals, with the helpers its agents started (they have no pane: they
@@ -210,6 +216,35 @@ export class SpaceList {
       .child(`${size(u.mem)} ${pct}%`);
   }
 
+  refreshPorts(cx) {
+    if (this.listening) return;
+    this.listening = true;
+    cx.spawn(async cx => {
+      try {
+        const ls = await exec("sh", ["-c", LISTENERS]);
+        // Ports from 49152 are the OS's ephemeral range (Claude Code's own listener sits there); a dev server on one does not show.
+        this.listeners = listeners(ls.stdout ?? "").map(l => ({ ...l, ports: l.ports.filter(p => p < 49152) })).filter(l => l.ports.length);
+        cx.notify();
+      } catch {} finally { this.listening = false; }
+    });
+  }
+
+  // A plug when programs whose folder is in this worktree listen on ports; hover lists them, each with Kill.
+  portsButton(w, g, t) {
+    const inside = (dir) => dir === g.top || dir.startsWith(g.top + "/");
+    const ports = this.listeners.filter(l => l.cwd && inside(l.cwd));
+    if (!ports.length) return div().flex_none();
+    return div().id(`space-ports-${w.id}`).h(16).px(3).gap(2).flex_none().flex().items_center().rounded(4)
+      .text_color(t.done).text_size(10.5).hover(s => s.bg(t.hover)).cursor_pointer()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_hover((over) => {
+        if (over) openOverlay({ mod: "side-govind", kind: "popup", width: 250, height: 18 + 31 * (ports.length + (ports.length > 1 ? 1 : 0)) + (ports.length > 1 ? 9 : 0),
+          props: { menu: "ports", space: w.id, ports: ports.map(({ pid, name, ports }) => ({ pid, name, ports })) } });
+      })
+      .child(svg("mods/side-govind/plug.svg").size(11))
+      .when(ports.length > 1, el => el.child(String(ports.length)));
+  }
+
   // Shown while the pointer is over its row. The row keeps the button's place, so nothing moves.
   removeButton(w, t) {
     if (this.hovered !== w.id) return div().size(16).flex_none();
@@ -219,7 +254,7 @@ export class SpaceList {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "worktree-govind", kind: "dialog", width: 460, height: 280, props: { space: w.id, action: "remove" } });
+        openOverlay({ mod: "worktree-govind", kind: "dialog", width: 600, height: 460, props: { space: w.id, action: "remove" } });
       })
       .child(svg("mods/workspace-chrome/x.svg").size(11));
   }
@@ -405,7 +440,7 @@ export class SpaceList {
       );
       const name = repoName(repo);
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
+      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git`, top };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
@@ -673,6 +708,7 @@ export class SpaceList {
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(Boolean(usage), el => el.child(usage))
+          .when(Boolean(g?.linked && g.top && !w.machine), el => el.child(this.portsButton(w, g, t)))
           .when(Boolean(g?.linked), el => el.child(this.removeButton(w, t))),
       );
   }

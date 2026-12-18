@@ -10,7 +10,7 @@ The setup was built and measured on `herdr-app` 0.1.21 and `hc` 0.1.23, on macOS
 | Path | What it is |
 | --- | --- |
 | `layouts/main-govind.json` | The layout. It is a clone of the shipped `main` layout, version 0.1.21. |
-| `mods/` | The 18 mods that Herdr does not ship. The layout and the keys use them. |
+| `mods/` | The 19 mods that Herdr does not ship. The layout and the keys use them. |
 | `keys.json` | All key bindings, with the keys of the mods. |
 | `programs.json` | One program for the New menu: Claude Code with `--dangerously-skip-permissions`. |
 
@@ -230,6 +230,8 @@ Part `spaces`:
 - Each space shows the memory of its programs. The figure is the memory footprint from `top`, added over the process trees of the terminals of the space.
 - A space that holds less than 5 % of the machine memory shows no figure. A space that holds 25 % or more has the warning color.
 - The sidebar shows no figures when it is narrower than 210 px.
+- A worktree row has a plug when a program whose folder is in the worktree listens on a TCP port (`stats.js`, one `lsof` each 5 seconds while Herdr is the front app). Ports from 49152 do not count: Claude Code listens on one of them. A plug with a number shows how many programs listen.
+- Move the pointer onto the plug to open a popup with each program, its ports, and Kill. Kill all shows when there is more than one program. Kill sends SIGTERM.
 - A worktree row has a cross. The cross opens the Remove worktree dialog of `worktree-govind`.
 - The menu of a space opens the New worktree and Open worktree dialogs of `worktree-govind`.
 
@@ -250,9 +252,9 @@ A clone of the shipped `worktree` (0.1.21). It holds the New worktree, Open work
 
 New worktree:
 
-- The dialog is modal, 540 by 440 px. It has a branch name field and a prompt field for Claude.
+- The dialog is modal, 540 by 440 px. It has a branch name field and a prompt field for Claude. Under the fields, it shows the folder of the new checkout.
 - You give a name, a prompt, or the two together. The Create button stays off until one of them has text.
-- With a prompt, the new space starts Claude with the prompt as its first message.
+- With a prompt, the new space starts Claude with `--dangerously-skip-permissions` and the prompt as its first message.
 - With a prompt and no name, Claude (model Haiku, no tools) makes the branch name: a prefix `feat/`, `fix/`, or `chore/`, then 2 to 5 words. The first words of the prompt make the name if Claude does not answer.
 - A name that you type and that exists is checked out. A name that Claude makes gets a number at its end if the branch exists.
 - You can attach files with the Attach files button, with a drop on the dialog, or with a paste of an image from the clipboard. The dialog adds the paths to the prompt as a list.
@@ -262,9 +264,14 @@ New worktree:
 
 Remove worktree:
 
-- The dialog is 460 by 280 px. It has a Cancel button and a red Remove button.
+- The dialog is 600 by 460 px. It shows the folder and the local branch, a Cancel button, and a red Remove button.
+- The removal also deletes the local branch (`git branch -D`).
+- Warnings show in a red box: uncommitted changes, branch commits that are on no remote, and submodule commits that are not pushed.
+- Click "Uncommitted changes" to see the list of changed files. Click a file to see its diff in the dialog (`git diff HEAD`; an untracked file shows as added).
 - `enter` also removes the worktree.
+- If the folder of the worktree is already deleted, the dialog says so, and Remove closes the space.
 - If the worktree changed after the dialog opened, the first Remove gives a warning. A second Remove deletes the worktree.
+- On this computer, Remove closes the space and the dialog at once. A detached shell runs `git worktree remove` and `git branch -D`. When it ends, it writes the result to `~/.herdr/worktree-done/` and opens `worktree-done`, which shows the result as a notification. (A mod that closes stops its own code, so the dialog cannot wait.) On a remote machine, the dialog waits for git.
 
 Open worktree is the same as the shipped dialog, 560 by 480 px.
 
@@ -299,6 +306,11 @@ A clone of the shipped `sheet-tabs`. The comments that start with `names:` mark 
 
 A clone of the shipped `agents` (0.1.16). It adds the command Mark Agent Unread / Read.
 An idle agent that you mark as unread shows as done until you open it again.
+The menu of an agent in a linked worktree has Remove worktree. It opens the dialog of `worktree-govind`.
+
+#### `worktree-done`
+
+A popup of 1 by 1 px that has no frame. The background removal of `worktree-govind` opens it with `herdr-app do mod.open --name worktree-done`. It shows each result file in `~/.herdr/worktree-done/` as a notification, deletes the file, and closes.
 
 #### `file-explorer`
 
@@ -373,5 +385,5 @@ An automation with the permission `bypass` runs Claude with `--dangerously-skip-
 
 - `back-and-forward` has an MIT license from PostHog Inc. (`mods/back-and-forward/LICENSE`).
 - `tabs-names` and `file-explorer` are changed copies of Herdr mods. Their headers name the Apache-2.0 license.
-- `side-govind`, `mark-agents-unread`, `worktree-govind`, and `new-menu-govind` are also changed copies of Herdr mods.
+- `side-govind`, `mark-agents-unread`, `worktree-govind`, and `new-menu-govind` are also changed copies of Herdr mods. `worktree-done` is new.
 - The other mods from other authors have no license file in this copy. Find the license of each before you publish this repository.

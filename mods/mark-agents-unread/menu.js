@@ -3,7 +3,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, run, props, closeOverlay, theme, keys, window } from "herdr";
+import { agents, spaces, exec, run, openOverlay, props, closeOverlay, theme, keys, window } from "herdr";
 import { marked, mark, unmark } from "./unread.js";
 import { formatShortcut } from "./shortcut.js";
 import * as pins from "./pins.js";
@@ -15,7 +15,7 @@ function shortcut(name) {
   return formatShortcut(keys().find((b) => b.action === name)?.keys, window()?.platform === "macos");
 }
 
-function rows(address) {
+function rows(address, linked) {
   // Drawn as the list draws it: a pin just asked for shows at once (pins.js).
   const a = pins.drawn(agents().filter((a) => a.address === address))[0];
   if (!a) return [];
@@ -27,6 +27,7 @@ function rows(address) {
       : a.status === "idle" ? [{ label: "Mark as unread", icon: `mods/${MOD}/unread.svg`, hint, act: () => mark(address) }] : []),
     { label: a.pinned ? "Unpin" : "Pin to the top", icon: `mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`, act: () => pins.toggle(a) },
     ...(!a.pinned && a.status === "idle" && !unread && a.pane ? [{ label: "Close", icon: "mods/pane/close.svg", act: () => run("pane.close", { pane: a.pane }) }] : []),
+    ...(linked && a.space ? [{ label: "Remove worktree", icon: "mods/workspace-chrome/x.svg", act: () => openOverlay({ mod: "worktree-govind", kind: "dialog", width: 600, height: 460, props: { space: a.space, action: "remove" } }) }] : []),
   ];
 }
 
@@ -35,12 +36,21 @@ export default class Menu {
     this.at = 0;
     this.handle = cx.focus_handle();
     this.handle.focus();
+    // "Remove worktree" shows once git says the agent's space is a linked worktree.
+    const a = agents().find((x) => x.address === props()?.menu?.address);
+    const s = a && spaces().find((x) => x.id === a.space);
+    if (s?.folder) cx.spawn(async (cx) => {
+      const r = await exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd: s.folder, on: s.machine ?? undefined }).catch(() => null);
+      const [top, common] = (r?.code === 0 ? r.stdout : "").trim().split("\n");
+      this.linked = Boolean(top && common && common !== `${top}/.git`);
+      cx.notify();
+    });
   }
 
   render() {
     const t = theme();
     const p = props() ?? {};
-    const list = rows(p.menu?.address);
+    const list = rows(p.menu?.address, this.linked);
     const choose = (r) => {
       closeOverlay(p.overlay);
       r.act();

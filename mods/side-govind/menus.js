@@ -118,7 +118,7 @@ export class SidebarMenu {
     const worktree = (label, action) => ({ label, icon: "git-branch", action: () => {
       closeOverlay(props().overlay);
       openOverlay({ mod: "worktree-govind", kind: "dialog",
-        ...(action === "open" ? { width: 560, height: 480 } : action === "new" ? { modal: true, width: 540, height: 440 } : { width: 460, height: 280 }),
+        ...(action === "open" ? { width: 560, height: 480 } : action === "new" ? { modal: true, width: 540, height: 440 } : { width: 600, height: 460 }),
         props: { space: id, action } });
     } });
     return [
@@ -130,6 +130,19 @@ export class SidebarMenu {
     ];
   }
 
+  // A worktree's listening programs (from the plug in the spaces list): Kill sends SIGTERM.
+  portItems() {
+    const kill = (pids) => () => {
+      exec("kill", pids.map(String)).catch(() => {});
+      closeOverlay(props().overlay);
+    };
+    const list = this.options.ports ?? [];
+    return [
+      ...list.map(l => ({ label: `${l.ports.map(p => `:${p}`).join(" ")}  ${l.name}`, icon: "x", hint: `Kill ${l.pid}`, action: kill([l.pid]) })),
+      ...(list.length > 1 ? [{ label: "Kill all", icon: "x", action: kill(list.map(l => l.pid)), separated: true }] : []),
+    ];
+  }
+
   chooseColor(token) {
     const id = this.options.space;
     if (spaces().some(s => s.id === id)) setShared("space.colors", { ...(shared("space.colors") ?? {}), [id]: token });
@@ -137,7 +150,7 @@ export class SidebarMenu {
   }
 
   render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems() : this.machines();
+    const menu = this.options.menu === "space" ? this.spaceItems() : this.options.menu === "ports" ? this.portItems() : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
