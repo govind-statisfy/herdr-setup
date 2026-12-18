@@ -179,5 +179,11 @@
     "ctrl-alt-shift-x": "overlay.close",
     "cmd-shift-w": "overlay.close",
     "ctrl-alt-x": "overlay.close"
+  },
+  "mod:worktree-govind": {
+    "cmd-w": "overlay.close",
+    "ctrl-alt-shift-x": "overlay.close",
+    "cmd-shift-w": "overlay.close",
+    "ctrl-alt-x": "overlay.close"
   }
 }

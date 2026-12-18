@@ -1,6 +1,6 @@
 # Herdr setup
 
-This repository holds one Herdr desktop setup: a layout, 16 mods, the key bindings, and one program entry.
+This repository holds one Herdr desktop setup: a layout, 18 mods, the key bindings, and one program entry.
 The folders have the same structure as the Herdr home folder, `~/.config/herdr-app`.
 
 The setup was built and measured on `herdr-app` 0.1.21 and `hc` 0.1.23, on macOS.
@@ -10,7 +10,7 @@ The setup was built and measured on `herdr-app` 0.1.21 and `hc` 0.1.23, on macOS
 | Path | What it is |
 | --- | --- |
 | `layouts/main-govind.json` | The layout. It is a clone of the shipped `main` layout, version 0.1.21. |
-| `mods/` | The 16 mods that Herdr does not ship. The layout and the keys use them. |
+| `mods/` | The 18 mods that Herdr does not ship. The layout and the keys use them. |
 | `keys.json` | All key bindings, with the keys of the mods. |
 | `programs.json` | One program for the New menu: Claude Code with `--dangerously-skip-permissions`. |
 
@@ -57,6 +57,7 @@ Your own layout does not change. `cmd-shift-l` goes to the next layout.
 
 If you change a mod name, change it in three places: the folder, the `mod` values in the layout, and the paths in the mod.
 `side-govind` has its own name in three `openOverlay` calls (`main.js`, `spaces.js`, `system.js`).
+`side-govind`, `new-menu-govind`, and `tabs-names` open `worktree-govind` and `new-menu-govind` by name.
 `tabs-names` looks for the folders `file-editor`, `ci`, and `pr` by name.
 
 ### The `shot-preview` hook
@@ -229,7 +230,8 @@ Part `spaces`:
 - Each space shows the memory of its programs. The figure is the memory footprint from `top`, added over the process trees of the terminals of the space.
 - A space that holds less than 5 % of the machine memory shows no figure. A space that holds 25 % or more has the warning color.
 - The sidebar shows no figures when it is narrower than 210 px.
-- A worktree row has a cross. The cross opens the shipped Remove worktree dialog.
+- A worktree row has a cross. The cross opens the Remove worktree dialog of `worktree-govind`.
+- The menu of a space opens the New worktree and Open worktree dialogs of `worktree-govind`.
 
 Part `system`:
 
@@ -241,6 +243,35 @@ Part `system`:
 The mod reads the memory each 30 seconds, and only while Herdr is the front app.
 
 The clone also has a gcloud login button for the `top` part. This layout uses the shipped `sheet-side` for that part, so the button does not show.
+
+#### `worktree-govind`
+
+A clone of the shipped `worktree` (0.1.21). It holds the New worktree, Open worktree, and Remove worktree dialogs.
+
+New worktree:
+
+- The dialog is modal, 540 by 440 px. It has a branch name field and a prompt field for Claude.
+- You give a name, a prompt, or the two together. The Create button stays off until one of them has text.
+- With a prompt, the new space starts Claude with the prompt as its first message.
+- With a prompt and no name, Claude (model Haiku, no tools) makes the branch name: a prefix `feat/`, `fix/`, or `chore/`, then 2 to 5 words. The first words of the prompt make the name if Claude does not answer.
+- A name that you type and that exists is checked out. A name that Claude makes gets a number at its end if the branch exists.
+- You can attach files with the Attach files button, with a drop on the dialog, or with a paste of an image from the clipboard. The dialog adds the paths to the prompt as a list.
+- A pasted image goes to `~/.herdr/attachments/` as a PNG file.
+- The attach functions work only for a repository on this computer.
+- `cmd-enter` creates the worktree, `enter` makes a new line in the prompt, `tab` goes to the other field, and `escape` cancels.
+
+Remove worktree:
+
+- The dialog is 460 by 280 px. It has a Cancel button and a red Remove button.
+- `enter` also removes the worktree.
+- If the worktree changed after the dialog opened, the first Remove gives a warning. A second Remove deletes the worktree.
+
+Open worktree is the same as the shipped dialog, 560 by 480 px.
+
+#### `new-menu-govind`
+
+A clone of the shipped `new-menu` (0.1.21). Its rows New worktree and Open worktree open the dialogs of `worktree-govind`.
+The New tab button of `tabs-names` opens this menu.
 
 ### Claude usage
 
@@ -308,6 +339,7 @@ A click on a file opens it in `file-editor`.
 | `cmd-shift-l` | Go to the next layout |
 
 The sections `mod:file-editor`, `mod:file-explorer`, `mod:project-search`, and `mod:go-to-file` hold the keys that apply inside those mods.
+The section `mod:worktree-govind` holds the keys that close its dialogs.
 
 ## What each mod reaches
 
@@ -318,6 +350,7 @@ Read this before you install. A Herdr mod runs with your user account.
 | `automations` | No | `python3`, `launchctl`, `git`, `hc`, `claude` | `~/.config/herdr-automations/`, `~/Library/LaunchAgents/`, git worktrees |
 | `ci`, `pr` | GitHub, through `gh` | `gh` | Workflow files of the repository (read) |
 | `side-govind` | No | `top`, `sysctl`, `hc` | No |
+| `worktree-govind` | Claude, for the branch name | `git`, `claude`, `osascript`, `sips` | Git worktrees, `~/.herdr/attachments/` |
 | `file-explorer`, `file-editor` | A local HTTP server on this computer, for the HTML preview | Shell commands for file operations, `python3` for the HTML preview | The files of the project (read and write) |
 | `project-search`, `go-to-file` | No | `rg` | The files of the project (search, and write on replace) |
 | `git-panel`, `git-diff` | The git remotes, on fetch, pull, and push | `git` | The repository |
@@ -340,5 +373,5 @@ An automation with the permission `bypass` runs Claude with `--dangerously-skip-
 
 - `back-and-forward` has an MIT license from PostHog Inc. (`mods/back-and-forward/LICENSE`).
 - `tabs-names` and `file-explorer` are changed copies of Herdr mods. Their headers name the Apache-2.0 license.
-- `side-govind` and `mark-agents-unread` are also changed copies of Herdr mods.
+- `side-govind`, `mark-agents-unread`, `worktree-govind`, and `new-menu-govind` are also changed copies of Herdr mods.
 - The other mods from other authors have no license file in this copy. Find the license of each before you publish this repository.
