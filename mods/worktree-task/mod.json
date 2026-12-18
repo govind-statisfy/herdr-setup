@@ -1,8 +1,0 @@
-{
-  "place": "none",
-  "title": "New worktree with prompt",
-  "overlay": { "kind": "dialog", "width": 600, "height": 480 },
-  "palette": [
-    { "title": "New worktree with prompt…", "command": "mod.open", "args": { "name": "worktree-task" }, "words": "agent task screenshot image branch claude" }
-  ]
-}

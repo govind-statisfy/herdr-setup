@@ -117,8 +117,6 @@ export class SidebarMenu {
     } });
     const worktree = (label, action) => ({ label, icon: "git-branch", action: () => {
       closeOverlay(props().overlay);
-      // New worktree: our worktree-task dialog; open and remove stay on worktree-govind.
-      if (action === "new") return openOverlay({ mod: "worktree-task", kind: "dialog", width: 600, height: 480, props: { space: id } });
       openOverlay({ mod: "worktree-govind", kind: "dialog",
         ...(action === "open" ? { width: 560, height: 480 } : action === "new" ? { modal: true, width: 540, height: 440 } : { width: 460, height: 280 }),
         props: { space: id, action } });

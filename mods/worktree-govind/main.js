@@ -320,7 +320,7 @@ export default class Worktree extends View {
     const p = props();
     // Leave spaces unnamed so they follow the checkout folder and nest under the repo.
     const message = [task, this.files.length ? `Attached files:\n${this.files.map((file) => `- ${file}`).join("\n")}` : ""].filter(Boolean).join("\n\n");
-    run("space.new", { folder: path, machine: this.on ?? "", tab: p.tab, ...(message ? { argv: p.argv ?? ["claude"], task: message } : { argv: p.argv }) });
+    run("space.new", { folder: path, machine: this.on ?? "", tab: p.tab, ...(message ? { argv: p.argv ?? ["claude", "--dangerously-skip-permissions"], task: message } : { argv: p.argv }) });
     return "";
   }
 
