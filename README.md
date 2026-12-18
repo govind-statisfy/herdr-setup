@@ -227,6 +227,7 @@ A clone of the shipped `sheet-side` (0.1.21). Herdr replaces shipped mods at eac
 Part `spaces`:
 
 - The layout has no separate agents list. Each space row shows the status of its most urgent agent: a spinner (working), `!` (needs input), a dot (done), or a ring (idle).
+- A space with more than one agent shows one row per agent under it: its status and its title. A click focuses that agent.
 - The worktrees of a repo show under a header for each agent state, most urgent first: Needs input, In progress, Done, Idle. A click on a header folds it. A folded header still shows the space that you are in. The folded rail keeps the plain list.
 - Each space shows the CPU and the memory (RSS) of its programs, added over the process trees of the terminals of the space (`stats.js`, one `ps` each 5 seconds while Herdr is the front app). A CPU of 100 % or more has the warning color.
 - The sidebar shows no figures when it is narrower than 210 px.

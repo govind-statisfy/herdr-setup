@@ -6,9 +6,9 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { spaces, machines, panes, terminals, agents, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
 import { perSpace, mem, LISTENERS, listeners } from "./stats.js";
-import { mark } from "./agents.js";
+import { mark, clean } from "./agents.js";
 
 // Worktree sections in the space tree, most urgent first (agent status → section).
 const SECTIONS = [
@@ -505,6 +505,29 @@ export class SpaceList {
     return out;
   }
 
+  // A space with more than one agent gets a row per agent under it. Display only, like the sections.
+  withAgents(rows, collapsed) {
+    if (collapsed) return rows;
+    const bySpace = new Map();
+    for (const a of agents()) bySpace.set(a.space, [...(bySpace.get(a.space) ?? []), a]);
+    return rows.flatMap(r => {
+      const mine = r.head ? [] : bySpace.get(r.w.id) ?? [];
+      return mine.length > 1 ? [r, ...mine.map(a => ({ agent: a, tree: r.tree, w: { machine: r.w.machine } }))] : [r];
+    });
+  }
+
+  agentRow({ agent: a, tree }, t) {
+    const label = a.pane_name || clean(a.title) || a.program?.name || a.address;
+    return h_flex().id(`space-agent-${a.address}`).h(24).flex_none().pl(tree ? 46 : 32).pr(8).gap(8).items_center().rounded(6)
+      .text_size(12).cursor_pointer()
+      .when(a.focused, el => el.bg(t.selected))
+      .when(!a.focused, el => el.hover(s => s.bg(t.hover)))
+      .on_click(() => run("pane.focus", { pane: a.pane }))
+      .tooltip(`${a.tab_name} · ${label}`)
+      .child(mark(t, a.status === "done" ? "done" : a.status, true))
+      .child(div().flex_1().min_w(0).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(label));
+  }
+
   sectionHead({ head, n, key, folded }, t) {
     return h_flex().id(`section-${key}`).h(20).flex_none().pl(31).pr(8).gap(6).items_center()
       .text_size(10.5).text_color(t.dim).rounded(5).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -521,10 +544,11 @@ export class SpaceList {
 
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed, sp, ms, colors) {
-    const rows = this.sectioned(this.ordered(sp, ms), collapsed);
+    const rows = this.withAgents(this.sectioned(this.ordered(sp, ms), collapsed), collapsed);
     const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
     const draw = r => {
       if (r.head) return this.sectionHead(r, t);
+      if (r.agent) return this.agentRow(r, t);
       const fill = markFill(t, colors[r.w.id]);
       return collapsed ? this.compact(r, t, fill) : this.row(r, t, fill, fromIndex, sp);
     };
