@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Pull requests",
+  "palette": [
+    { "title": "Pull requests", "command": "tab.new", "args": { "name": "PRs", "mod": "pr" }, "words": "github pr pulls review labels" }
+  ]
+}

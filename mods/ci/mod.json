@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "CI",
+  "palette": [
+    { "title": "CI runs", "command": "tab.new", "args": { "name": "CI", "mod": "ci" }, "words": "github actions workflows runs dispatch" }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "programs": {
+    "claude-yolo": {
+      "name": "Claude (skip permissions)",
+      "icon": "icons/claude.svg",
+      "run": ["claude", "--dangerously-skip-permissions"]
+    }
+  }
+}
