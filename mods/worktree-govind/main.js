@@ -237,6 +237,8 @@ export default class Worktree extends View {
         }
         if (!this.opening && props()?.action !== "remove") this.root = await root(this.userHome);
         this.folder = props()?.folder || place(this.space()) || this.userHome;
+        // The checkout was deleted outside the dialog: git cannot start there, only the space is left to close.
+        if (props().action === "remove" && (await exec("test", ["-d", this.folder], { on: this.on })).code !== 0) { this.gone = true; cx.notify(); return; }
         // The repo is set last: Enter does nothing until the warnings it consents to are known.
         const repo = await repoOf(this.folder, this.on);
         // New: the branch a new one starts from. Remove: the branch that goes with the worktree.
@@ -271,6 +273,12 @@ export default class Worktree extends View {
   }
 
   go(cx) {
+    if (this.gone) {
+      const id = this.space()?.id;
+      this.close();
+      if (id) run("space.close", { id, confirmed: true });
+      return;
+    }
     if (this.busy || !this.repo) return;
     cx.spawn(async (cx) => this.work(cx));
   }
@@ -567,19 +575,22 @@ export default class Worktree extends View {
     if (this.opening) return this.renderOpen(t);
     const remove = this.removing;
     const r = this.repo;
-    const blocked = !r || (remove && !r.linked);
+    const blocked = !this.gone && (!r || (remove && !r.linked));
     // Why there is nothing to do: still reading, not git, or the main checkout.
-    const reason = r === null
+    const reason = this.gone
+      ? `${tilde(this.folder, this.userHome)} is already deleted. Remove closes the space.`
+      : r === null
       ? `${this.folder ? tilde(this.folder, this.userHome) : "This folder"} is not in a git repository.`
       : remove && r && !r.linked ? "This is the repository's main checkout, not a worktree." : "";
     const body = v_flex().id("wt-body").flex_1().min_h(0).overflow_y_scroll().px(20).pt(18).pb(14).gap(14)
       .child(remove ? this.removeHeader(t) : this.newHeader(t))
-      .when(r === undefined && !this.error, (el) => el.child(this.spinner(t, "Reading the repository…")))
+      .when(r === undefined && !this.error && !this.gone, (el) => el.child(this.spinner(t, "Reading the repository…")))
       .when(Boolean(reason) && !this.error, (el) => el.child(this.callout(t, [reason], t.dim)))
-      .when(!blocked, (el) => (remove ? this.removeBody(t, el) : this.newBody(t, el)))
+      .when(!blocked && !this.gone, (el) => (remove ? this.removeBody(t, el) : this.newBody(t, el)))
       .when(Boolean(this.error), (el) => el.child(this.callout(t, [this.error])));
     const left = this.busy ? this.spinner(t, this.stage || "working…")
       : blocked ? div().flex_1()
+      : this.gone ? this.hints(t, [["↵", "close the space"]])
       : remove ? this.hints(t, [["↵", "remove in the background"]])
       : this.hints(t, [["⌘↵", "create"], ["⇥", "next field"], ["esc", "cancel"]]);
     return v_flex()
