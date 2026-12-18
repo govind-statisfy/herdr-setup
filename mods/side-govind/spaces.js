@@ -1,14 +1,23 @@
 // Workspace spaces adapted from Herdr's shipped spaces mod. Worktrees sit under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Then the memory its
+// its first terminal is in now, only where unusual: branch, ahead/behind. Then the CPU and RAM its
 // programs hold, and on a worktree a cross that opens the Remove worktree dialog. Agent state lives
 // in the agents list, not here. Click to switch, right-click for its menu, drag to reorder.
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
-import { treeTotals, size } from "./usage.js";
-import { footprints } from "./sample.js";
+import { perSpace, mem, LISTENERS, listeners } from "./stats.js";
+import { mark } from "./agents.js";
+
+// Worktree sections in the space tree, most urgent first (agent status → section).
+const SECTIONS = [
+  { id: "blocked", label: "Needs input", tone: "blocked" },
+  { id: "working", label: "In progress", tone: "working" },
+  { id: "done", label: "Done", tone: "done" },
+  { id: "idle", label: "Idle", tone: "dim" },
+];
+const SECTION_OF = { blocked: "blocked", working: "working", done: "done" };
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -53,14 +62,10 @@ const FALLBACK = 60000;
 // run out of the app's open files (256 when started from the Dock on macOS) or
 // past a machine core's 16 running execs, and those spaces wait for FALLBACK.
 const AT_ONCE = 6;
-// How often the spaces' memory is read, while Herdr is in front (see sample.js for its cost).
-const USAGE_EVERY = 30000;
-// Under this sidebar width a row has no room for its memory.
+// How often each space's CPU/RAM is read (one `ps`), while Herdr is in front.
+const USAGE_EVERY = 5000;
+// Under this sidebar width a row has no room for its CPU/RAM.
 export const USAGE_MIN_WIDTH = 210;
-// A space holding less than this share (percent) of the machine's memory shows no figure.
-const USAGE_SHOWN = 5;
-// A space holding this share of the machine's memory is colored as a warning.
-const USAGE_HEAVY = 25;
 
 // Both runs, finished: a place isn't done while one of its runs still holds a slot.
 async function both(a, b) {
@@ -134,9 +139,8 @@ export class SpaceList {
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
     this.machinesLoaded = false;
-    this.usage = new Map(); // local space -> { mem, count } of its terminals' process trees
-    this.ram = 0; // the machine's memory, bytes
-    this.pids = {}; // terminal address -> its program's pid
+    this.usage = new Map(); // local space -> { cpu, rssKb } of its terminals' process trees
+    this.listeners = []; // local listening ports: [{ pid, name, ports, cwd }]
     this.wide = true; // the sidebar has room for a row's memory
     try {
       this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
@@ -144,6 +148,8 @@ export class SpaceList {
       for (const state of Object.values(this.reconnecting)) state.busy = false;
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    // Folded worktree sections, by "<repo>-<section>".
+    try { this.foldedSections = new Set(JSON.parse(localStorage.getItem("sections.folded") ?? "[]")); } catch { this.foldedSections = new Set(); }
     if (checking()) return;
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
@@ -153,61 +159,43 @@ export class SpaceList {
     cx.timer.every(USAGE_EVERY, cx => { if (window()?.active) this.refreshUsage(cx); });
   }
 
-  // Each local space's terminals, with the helpers its agents started (they have no pane: they
-  // belong to their parent's space).
-  usageRoots() {
-    const spaceByTab = new Map();
-    for (const s of spaces()) if (!s.machine) for (const tab of s.tabs ?? []) spaceByTab.set(tab.id, s.id);
-    const spaceByTerminal = new Map();
-    for (const p of panes()) if (p.terminal && spaceByTab.has(p.tab)) spaceByTerminal.set(p.terminal, spaceByTab.get(p.tab));
-    const live = terminals().filter(t => t.state === "live" && typeof t.address === "string" && !t.address.includes("/"));
-    const byAddress = new Map(live.map(t => [t.address, t]));
-    const spaceOf = (t, depth = 0) => spaceByTerminal.get(t.address)
-      ?? (depth < 8 && byAddress.has(t.parent) ? spaceOf(byAddress.get(t.parent), depth + 1) : undefined);
-    return live.map(t => ({ t, space: spaceOf(t) })).filter(x => x.space);
-  }
-
   refreshUsage(cx) {
     if (this.measuring) return;
     this.measuring = true;
     cx.spawn(async cx => {
       try {
-        const owned = this.usageRoots();
-        for (const { t } of owned) if (Number.isFinite(t.pid)) this.pids[t.address] = t.pid;
-        await Promise.all(owned.filter(({ t }) => !this.pids[t.address]).map(async ({ t }) => {
-          const r = await hc(["get", t.address, "--json"]);
-          const pid = r.code === 0 ? JSON.parse(r.stdout).pid : null;
-          if (Number.isFinite(pid)) this.pids[t.address] = pid;
-        }));
-        const { ram, procs } = await footprints();
-        this.ram = ram;
-        const roots = new Map();
-        const live = new Set();
-        for (const { t, space } of owned) {
-          live.add(t.address);
-          const pid = this.pids[t.address];
-          // A recovered terminal keeps its address and gets a new program: ask again next time.
-          if (!procs.has(pid)) { delete this.pids[t.address]; continue; }
-          if (!roots.has(space)) roots.set(space, []);
-          roots.get(space).push(pid);
-        }
-        for (const address of Object.keys(this.pids)) if (!live.has(address)) delete this.pids[address];
-        this.usage = treeTotals(procs, roots);
+        const [ps, ls] = await both(exec("ps", ["-axo", "pid=,ppid=,pcpu=,rss="]), exec("sh", ["-c", LISTENERS]));
+        this.usage = new Map(ps.code === 0 ? perSpace(ps.stdout, terminals()).map(u => [u.space, u]) : []);
+        // ponytail: ports from 49152 are the OS's ephemeral range (Claude Code's own listener sits there); a dev server on one won't show.
+        this.listeners = listeners(ls.stdout ?? "").map(l => ({ ...l, ports: l.ports.filter(p => p < 49152) })).filter(l => l.ports.length);
         cx.notify();
       } catch {} finally { this.measuring = false; }
     });
   }
 
-  // "1.2G 6%": the memory of the space's programs, and its share of the machine's.
+  // "12% 1.2 GB": the CPU and RAM of the space's programs.
   usageTail(w, t) {
     const u = this.usage.get(w.id);
-    if (!u || !this.ram || !this.wide) return null;
-    const share = 100 * u.mem / this.ram;
-    if (share < USAGE_SHOWN) return null;
-    const pct = share >= 10 ? Math.round(share) : Math.round(share * 10) / 10;
-    return div().id(`space-usage-${w.id}`).flex_none().text_size(11.5).text_color(share >= USAGE_HEAVY ? t.ansi3 : t.dim)
-      .tooltip(`${size(u.mem)} of memory (${pct}% of ${size(this.ram)}) · ${u.count} ${u.count === 1 ? "process" : "processes"}`)
-      .child(`${size(u.mem)} ${pct}%`);
+    if (!u || !this.wide) return null;
+    return h_flex().id(`space-usage-${w.id}`).flex_none().gap(6).text_size(11).text_color(t.dim)
+      .child(div().text_color(u.cpu >= 100 ? t.blocked : t.dim).child(`${Math.round(u.cpu)}%`))
+      .child(div().child(mem(u.rssKb)));
+  }
+
+  // A plug when programs whose folder is in this worktree listen on ports; hover lists them, each with Kill.
+  portsButton(w, g, t) {
+    const inside = (dir) => dir === g.top || dir.startsWith(g.top + "/");
+    const ports = this.listeners.filter(l => l.cwd && inside(l.cwd));
+    if (!ports.length) return div().flex_none();
+    return div().id(`space-ports-${w.id}`).h(16).px(3).gap(2).flex_none().flex().items_center().rounded(4)
+      .text_color(t.done).text_size(10.5).hover(s => s.bg(t.hover)).cursor_pointer()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_hover((over) => {
+        if (over) openOverlay({ mod: "side-govind", kind: "popup", width: 250, height: 18 + 31 * (ports.length + (ports.length > 1 ? 1 : 0)) + (ports.length > 1 ? 9 : 0),
+          props: { menu: "ports", space: w.id, ports: ports.map(({ pid, name, ports }) => ({ pid, name, ports })) } });
+      })
+      .child(svg("mods/side-govind/plug.svg").size(11))
+      .when(ports.length > 1, el => el.child(String(ports.length)));
   }
 
   // Shown while the pointer is over its row. The row keeps the button's place, so nothing moves.
@@ -219,7 +207,7 @@ export class SpaceList {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "worktree-govind", kind: "dialog", width: 460, height: 280, props: { space: w.id, action: "remove" } });
+        openOverlay({ mod: "worktree-govind", kind: "dialog", width: 600, height: 460, props: { space: w.id, action: "remove" } });
       })
       .child(svg("mods/workspace-chrome/x.svg").size(11));
   }
@@ -405,7 +393,7 @@ export class SpaceList {
       );
       const name = repoName(repo);
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
+      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git`, top };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
@@ -495,11 +483,48 @@ export class SpaceList {
     return out.filter(r => this.shown.has(r.w.id));
   }
 
+  // Each repo's worktrees under a header per agent state, most urgent first. Display only: the
+  // space order (and so space.move) is untouched, and the folded rail keeps the plain list.
+  sectioned(rows, collapsed) {
+    if (collapsed) return rows;
+    const out = [];
+    for (let i = 0; i < rows.length;) {
+      if (!rows[i].tree) { out.push(rows[i++]); continue; }
+      const run = [];
+      while (i < rows.length && rows[i].tree && rows[i].g?.repo === (run[0] ?? rows[i]).g?.repo) run.push(rows[i++]);
+      for (const s of SECTIONS) {
+        const mine = run.filter(r => (SECTION_OF[r.w.status] ?? "idle") === s.id);
+        if (!mine.length) continue;
+        const key = `${run[0].g?.repo}-${s.id}`;
+        const folded = this.foldedSections.has(key);
+        out.push({ head: s, n: mine.length, key, folded, w: { machine: run[0].w.machine } });
+        // A folded section still shows the space you are in.
+        out.push(...(folded ? mine.filter(r => r.w.active === true) : mine));
+      }
+    }
+    return out;
+  }
+
+  sectionHead({ head, n, key, folded }, t) {
+    return h_flex().id(`section-${key}`).h(20).flex_none().pl(31).pr(8).gap(6).items_center()
+      .text_size(10.5).text_color(t.dim).rounded(5).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => {
+        folded ? this.foldedSections.delete(key) : this.foldedSections.add(key);
+        this.save("sections.folded", [...this.foldedSections]);
+        cx.notify();
+      })
+      .child(div().size(6).rounded_full().flex_none().bg(t[head.tone] ?? t.dim))
+      .child(div().flex_1().truncate().child(head.label))
+      .child(div().flex_none().child(`${n}`))
+      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(10).flex_none());
+  }
+
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed, sp, ms, colors) {
-    const rows = this.ordered(sp, ms);
+    const rows = this.sectioned(this.ordered(sp, ms), collapsed);
     const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
     const draw = r => {
+      if (r.head) return this.sectionHead(r, t);
       const fill = markFill(t, colors[r.w.id]);
       return collapsed ? this.compact(r, t, fill) : this.row(r, t, fill, fromIndex, sp);
     };
@@ -516,7 +541,7 @@ export class SpaceList {
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
+      this.activeAt = rows.findIndex(r => r.w.active === true);
       return rows.map(draw);
     }
     const machineNames = [null, ...remote];
@@ -575,7 +600,7 @@ export class SpaceList {
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
       const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
+      const first = folded ? -1 : mine.findIndex(r => r.w.active === true);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
@@ -672,7 +697,10 @@ export class SpaceList {
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          // The most urgent agent in the space (the layout has no separate agents list).
+          .child(mark(t, w.status, true))
           .when(Boolean(usage), el => el.child(usage))
+          .when(Boolean(g?.linked && g.top && !w.machine), el => el.child(this.portsButton(w, g, t)))
           .when(Boolean(g?.linked), el => el.child(this.removeButton(w, t))),
       );
   }
