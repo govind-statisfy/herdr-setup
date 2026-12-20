@@ -1,5 +1,5 @@
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
@@ -69,6 +69,12 @@ export class SidebarMenu {
       return;
     }
     const space = spaces().find(s => s.id === options.space);
+    // Rename edits in place, prefilled; Herdr's own prompt opens empty for an unnamed space.
+    this.renameInput = InputState.new();
+    this.renameInput.on("submit", () => {
+      closeOverlay(props().overlay);
+      run("space.rename", { id: options.space, name: this.renameInput.value().trim() });
+    });
     const cwd = space && place(space, panes());
     if (!cwd) return;
     cx.spawn(async cx => {
@@ -122,7 +128,13 @@ export class SidebarMenu {
         props: { space: id, action } });
     } });
     return [
-      command("Rename", "square-pen", "space.rename"),
+      { ...command("Rename", "square-pen", "space.rename"), action: () => {
+        const name = spaces().find(s => s.id === id)?.name ?? "";
+        this.renaming = true;
+        this.renameInput.set_value(name);
+        this.renameInput.set_selected_range({ start: 0, end: name.length });
+        this.renameInput.focus();
+      } },
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
@@ -150,6 +162,10 @@ export class SidebarMenu {
   }
 
   render(t) {
+    if (this.renaming) return v_flex().id("sheet-side-menu").w_full().p(8).gap(6).bg(t.popover).text_size(12.8)
+      .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); } })
+      .child(div().text_size(12).text_color(t.dim).child("Rename space"))
+      .child(Input.new(this.renameInput).w_full().h(30).px(8).rounded(7).border_1().border_color(t.accent).bg(t.background).text_color(t.foreground));
     const menu = this.options.menu === "space" ? this.spaceItems() : this.options.menu === "ports" ? this.portItems() : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
