@@ -6,10 +6,11 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { spaces, machines, panes, terminals, agents, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
 import { treeTotals, size } from "./usage.js";
 import { footprints } from "./sample.js";
 import { LISTENERS, listeners } from "./stats.js";
+import { clean } from "./agents.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -651,6 +652,10 @@ export class SpaceList {
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
     const usage = this.usageTail(w, t);
+    // A space with one agent shows what it works on (its title); the branch name moves to the tooltip.
+    const mine = agents().filter(a => a.space === w.id);
+    const title = mine.length === 1 && clean(mine[0].title) !== (mine[0].program?.name ?? "Claude Code") ? clean(mine[0].title) : "";
+    const name = title || (emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -705,7 +710,7 @@ export class SpaceList {
           .when(!tree && letters, el => el.child(letterMark(w.name, fill, 18, 10.5)))
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
+          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).when(Boolean(title), el => el.id(`space-name-${w.id}`).tooltip(w.name)).child(name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(Boolean(usage), el => el.child(usage))
           .when(Boolean(g?.linked && g.top && !w.machine), el => el.child(this.portsButton(w, g, t)))
