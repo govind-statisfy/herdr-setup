@@ -13,6 +13,7 @@ The setup was built and measured on `herdr-app` 0.1.21 and `hc` 0.1.23, on macOS
 | `mods/` | The 19 mods that Herdr does not ship. The layout and the keys use them. |
 | `keys.json` | All key bindings, with the keys of the mods. |
 | `programs.json` | One program for the New menu: Claude Code with `--dangerously-skip-permissions`. |
+| `claude-resume/` | A Claude Code hook and a zsh file. A Claude session in a lost terminal comes back after a restart. |
 
 The repository does not hold the shipped mods (`sheet-side`, `sheet-pane`, `changes`, and others). Each Herdr install has them.
 
@@ -78,6 +79,31 @@ If you change a mod name, change it in three places: the folder, the `mod` value
   }
 }
 ```
+
+### Resume Claude sessions after a restart
+
+When the core loses a terminal (crash, reboot, logout), Herdr gives it a shell in its last folder and does not run the old program again.
+`claude-resume/` makes that shell resume the Claude session with `claude --resume <id> --dangerously-skip-permissions`.
+
+- `hook.sh start` writes the resume command to `~/.herdr/resume/<terminal>` when a session starts.
+- `hook.sh end` removes the file when a person exits Claude (`/exit`, Ctrl-D). A signal keeps the file.
+- `resume.zsh` runs the command once in the shell that replaces a lost terminal, and removes the file.
+
+1. Copy `claude-resume/` to `~/.config/herdr-app/claude-resume/`.
+2. Add this line to the end of `~/.zshrc`:
+
+   ```bash
+   source ~/.config/herdr-app/claude-resume/resume.zsh
+   ```
+
+3. Add these entries to the `hooks` of `~/.claude/settings.json`:
+
+   ```json
+   "SessionStart": [{ "hooks": [{ "type": "command", "command": "~/.config/herdr-app/claude-resume/hook.sh start" }] }],
+   "SessionEnd": [{ "hooks": [{ "type": "command", "command": "~/.config/herdr-app/claude-resume/hook.sh end" }] }]
+   ```
+
+Sessions that started before the hook have no file and come back as a plain shell.
 
 ## The layout
 
