@@ -652,9 +652,9 @@ export class SpaceList {
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
     const usage = this.usageTail(w, t);
-    // A space with one agent shows what it works on (its title); the branch name moves to the tooltip.
+    // A space with one agent shows its title, unless someone renamed the space; the branch name moves to the tooltip.
     const mine = agents().filter(a => a.space === w.id);
-    const title = mine.length === 1 && clean(mine[0].title) !== (mine[0].program?.name ?? "Claude Code") ? clean(mine[0].title) : "";
+    const title = !w.named && mine.length === 1 && clean(mine[0].title) !== (mine[0].program?.name ?? "Claude Code") ? clean(mine[0].title) : "";
     const name = title || (emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name);
     return v_flex()
       .relative()
