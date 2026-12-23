@@ -5,13 +5,36 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Scrollbar } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, pickFiles } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, writeTextFile, pickFiles, pickFolder } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, all = panes()) {
   if (!s) return null;
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
   return all.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
+}
+
+// The repo New uses when the space is not in git: { repo: "<main checkout>" }.
+const DEFAULT_FILE = () => `${appHome()}/worktree-default.json`;
+
+// Skills and commands a repo gives Claude: "name\tdescription" per line, from the frontmatter.
+const SKILLS = String.raw`cd "$1" 2>/dev/null || exit 0
+for f in .claude/skills/*/SKILL.md .claude/skills/*/*/SKILL.md .claude/commands/*.md; do
+  [ -f "$f" ] || continue
+  awk -v f="$f" 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { exit }
+    /^name:/ { sub(/^name: */, ""); n = $0 }
+    /^description:/ { sub(/^description: */, ""); d = $0; if (d ~ /^[|>]-?$/) { getline; sub(/^ +/, ""); d = $0 } }
+    END { if (n == "") { n = f; sub(/\/SKILL\.md$/, "", n); sub(/\.md$/, "", n); sub(/.*\//, "", n) } gsub(/^["'\'']|["'\'']$/, "", d); printf "%s\t%s\n", n, d }' "$f"
+done`;
+
+async function skillsOf(top, on) {
+  const r = await exec("sh", ["-c", SKILLS, "sh", top], { on });
+  const seen = new Map();
+  for (const line of (r.stdout ?? "").split("\n").filter(Boolean)) {
+    const [name, description = ""] = line.split("\t");
+    if (name && !seen.has(name)) seen.set(name, { name, description });
+  }
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 // The mod owns this preference; paths belong to the space's machine, not the app.
@@ -207,7 +230,7 @@ export default class Worktree extends View {
     if (!this.opening && !this.removing) {
       this.prompt = TextareaState.new({ placeholder: "Describe the task. Claude starts on it in the new space.", rows: 5 });
       this.promptFocused = false;
-      this.prompt.on("change", (_e, cx) => { this.error = ""; cx.notify(); });
+      this.prompt.on("change", (_e, cx) => { this.error = ""; this.updateSlash(); cx.notify(); });
       this.prompt.on("submit", (e, cx) => { if (e?.secondary) this.go(cx); });
       this.prompt.on("paste_other", (_e, cx) => this.pasteImage(cx));
       this.prompt.on("focus", (_e, cx) => { this.promptFocused = true; cx.notify(); });
@@ -240,7 +263,13 @@ export default class Worktree extends View {
         // The checkout was deleted outside the dialog: git cannot start there, only the space is left to close.
         if (props().action === "remove" && (await exec("test", ["-d", this.folder], { on: this.on })).code !== 0) { this.gone = true; cx.notify(); return; }
         // The repo is set last: Enter does nothing until the warnings it consents to are known.
-        const repo = await repoOf(this.folder, this.on);
+        let repo = await repoOf(this.folder, this.on);
+        if (this.prompt && !this.on) {
+          const raw = await readTextFile(DEFAULT_FILE());
+          try { this.defaultRepo = raw ? JSON.parse(raw).repo ?? null : null; } catch { this.defaultRepo = null; }
+          if (!repo && this.defaultRepo && (repo = await repoOf(this.defaultRepo, this.on))) this.folder = this.defaultRepo;
+        }
+        if (repo && this.prompt) this.skills = await skillsOf(repo.top, this.on);
         // New: the branch a new one starts from. Remove: the branch that goes with the worktree.
         if (repo && !this.opening) this.branch = (await git(repo.top, ["branch", "--show-current"], this.on)).out;
         if (repo && props().action === "remove") {
@@ -295,6 +324,56 @@ export default class Worktree extends View {
     this.stage = "";
     if (!this.error) this.close();
     cx.notify();
+  }
+
+  // Pick another repo for the new worktree (local machine only).
+  changeRepo(cx) {
+    cx.spawn(async (cx) => {
+      const dir = await pickFolder({ prompt: "Use this repository" });
+      if (!dir) return;
+      const repo = await repoOf(dir, this.on);
+      if (!repo) this.error = `${tilde(dir, this.userHome)} is not in a git repository.`;
+      else {
+        this.error = "";
+        this.folder = dir;
+        this.branch = (await git(repo.top, ["branch", "--show-current"], this.on)).out;
+        this.skills = await skillsOf(repo.top, this.on);
+        this.repo = repo;
+      }
+      cx.notify();
+    });
+  }
+
+  setDefault(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        await writeTextFile(DEFAULT_FILE(), JSON.stringify({ repo: this.repo.main }) + "\n", await readTextFile(DEFAULT_FILE()));
+        this.defaultRepo = this.repo.main;
+      } catch (error) { this.error = String(error.message ?? error); }
+      cx.notify();
+    });
+  }
+
+  // "/" at the cursor opens the skill list; the text after it filters the list.
+  updateSlash() {
+    const at = this.prompt.selected_range().end;
+    const m = /(^|\s)\/([\w:.-]*)$/.exec(this.prompt.value().slice(0, at));
+    this.slash = m ? { start: at - m[2].length - 1, end: at, q: m[2].toLowerCase() } : null;
+    this.slashAt = 0;
+  }
+
+  slashMatches() {
+    if (!this.slash || !this.skills) return [];
+    const q = this.slash.q;
+    return this.skills.filter((k) => k.name.toLowerCase().includes(q))
+      .sort((a, b) => b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q)).slice(0, 8);
+  }
+
+  pickSkill(k) {
+    this.prompt.set_selected_range({ start: this.slash.start, end: this.slash.end });
+    this.prompt.replace(`/${k.name} `);
+    this.slash = null;
+    this.prompt.focus();
   }
 
   ready() {
@@ -428,6 +507,15 @@ export default class Worktree extends View {
   }
 
   key(e, cx) {
+    const list = this.promptFocused ? this.slashMatches() : [];
+    if (list.length && ["up", "down", "tab", "enter", "escape"].includes(e.key) && !e.modifiers?.platform) {
+      const n = list.length;
+      if (e.key === "escape") this.slash = null;
+      else if (e.key === "up" || e.key === "down") this.slashAt = (this.slashAt + (e.key === "down" ? 1 : n - 1)) % n;
+      else this.pickSkill(list[this.slashAt] ?? list[0]);
+      cx.stop_propagation();
+      return cx.notify();
+    }
     if (e.key === "escape") return this.close();
     if (this.opening) {
       const n = this.shown().length;
@@ -586,6 +674,7 @@ export default class Worktree extends View {
       .child(remove ? this.removeHeader(t) : this.newHeader(t))
       .when(r === undefined && !this.error && !this.gone, (el) => el.child(this.spinner(t, "Reading the repository…")))
       .when(Boolean(reason) && !this.error, (el) => el.child(this.callout(t, [reason], t.dim)))
+      .when(r === null && !remove && !this.gone && !this.on && Boolean(this.prompt), (el) => el.child(this.repoRow(t)))
       .when(!blocked && !this.gone, (el) => (remove ? this.removeBody(t, el) : this.newBody(t, el)))
       .when(Boolean(this.error), (el) => el.child(this.callout(t, [this.error])));
     const left = this.busy ? this.spinner(t, this.stage || "working…")
@@ -621,17 +710,42 @@ export default class Worktree extends View {
     const field = (input, focused) => input.px(12).rounded(8).border_1().border_color(focused ? t.accent : t.input).bg(t.background).text_color(t.foreground);
     const name = this.text.trim();
     const where = name ? `${tilde(this.root, this.userHome)}/${this.repo.name}/${slug(name)}` : "Claude names the branch from the prompt";
+    const matches = this.slashMatches();
     return el
+      .when(!this.on, (el) => el.child(this.repoRow(t)))
       .child(v_flex().flex_none().gap(6)
         .child(this.label(t, "Branch", "new, or one that exists"))
         .child(field(Input.new(this.input), this.inputFocused).h(36).items_center()))
       .child(v_flex().flex_1().min_h(96).gap(6)
-        .child(this.label(t, "Prompt", "optional · paste or drop images"))
+        .child(this.label(t, "Prompt", "optional · paste or drop images · / for skills"))
         .child(field(Textarea.new(this.prompt), this.promptFocused).flex_1().min_h(72).py(8)))
+      .when(matches.length > 0, (el) => el.child(v_flex().flex_none().p(4).rounded(8).border_1().border_color(t.border).bg(t.raised)
+        .children(matches.map((k, i) => h_flex().id(`wt-skill-${i}`).gap(8).px(8).py(4).rounded(6).items_center().cursor_pointer()
+          .when(i === this.slashAt, (el) => el.bg(t.hover))
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { this.pickSkill(k); cx.notify(); })
+          .child(div().flex_none().font_medium().text_color(t.foreground).child(`/${k.name}`))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(k.description))))))
       .when(this.files.length > 0, (el) => el.child(this.chips(t)))
       .child(h_flex().flex_none().gap(6).items_center().text_size(11.5).text_color(t.dim)
         .child(svg(ICON.folder).flex_none().size(12))
         .child(div().truncate().child(where)));
+  }
+
+  // Repository: name and folder, Change…, and Set as default (the repo New uses outside git).
+  repoRow(t) {
+    const r = this.repo;
+    const isDefault = Boolean(r && this.defaultRepo === r.main);
+    const link = (id, text, action) => div().id(id).flex_none().text_size(11.5).text_color(t.accent).cursor_pointer()
+      .hover((s) => s.underline()).on_click((_e, cx) => action(cx)).child(text);
+    return h_flex().flex_none().gap(8).items_center().min_w(0).text_size(12)
+      .child(svg(ICON.folder).flex_none().size(12).text_color(t.dim))
+      .child(div().flex_none().text_color(t.dim).child("Repository"))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r ? `${r.name} · ${tilde(r.main, this.userHome)}` : "none"))
+      .child(link("wt-repo-change", "Change…", (cx) => this.changeRepo(cx)))
+      .when(Boolean(r), (el) => el.child(isDefault
+        ? div().flex_none().text_size(11.5).text_color(t.dim).child("Default")
+        : link("wt-repo-default", "Set as default", (cx) => this.setDefault(cx))));
   }
 
   removeHeader(t) {

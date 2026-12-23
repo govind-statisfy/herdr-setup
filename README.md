@@ -261,6 +261,10 @@ New worktree:
 - A pasted image goes to `~/.herdr/attachments/` as a PNG file.
 - The attach functions work only for a repository on this computer.
 - `cmd-enter` creates the worktree, `enter` makes a new line in the prompt, `tab` goes to the other field, and `escape` cancels.
+- A Repository row shows the repository of the new worktree. Change… selects another folder in git. Set as default writes the main checkout to `~/.config/herdr-app/worktree-default.json`.
+- A space that is not in git uses the default repository.
+- Type `/` in the prompt to see the skills of the repository (`.claude/skills/*/SKILL.md`, `.claude/skills/*/*/SKILL.md`, `.claude/commands/*.md`). The text after `/` filters the list. `up` and `down` select, `tab` or `enter` puts `/name` in the prompt, and `escape` hides the list.
+- The Repository row and the default repository work only on this computer.
 
 Remove worktree:
 
